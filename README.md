@@ -5,7 +5,7 @@ Practice crypto trading with $10,000 of pretend money and live Binance market da
 ## Features
 - Sign up and log in with email and password
 - Live prices for 7 assets and a 60-minute chart
-- Practice buy and sell, holdings, profit/loss, last 20 trades
+- Practice buy and sell, holdings, profit/loss, last 20 trades to
 
 ## Tech
 HTML, CSS, JavaScript, Binance public market data, Supabase Auth (optional).
