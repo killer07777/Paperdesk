@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PaperDesk: practice crypto trading</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef2f6;--card:#fff;--ink:#132238;--mute:#5b6b80;--line:#d3dce6;--hi:#f2a900;--up:#087f5b;--down:#c92a2a;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101b2b;--card:#17263b;--ink:#e8eef6;--mute:#9aabc1;--line:#2b3e59;--up:#40c997;--down:#ff7b7b;color-scheme:dark}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px "IBM Plex Sans",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,header{max-width:720px;margin:auto;padding:16px}
+header{display:flex;justify-content:space-between;align-items:center;border-bottom:4px solid var(--hi)}
+h1{font-size:1.3rem;margin:0}h2{font-size:1rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:16px;margin-bottom:12px}
+input,button{font:inherit;padding:10px;border-radius:4px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+input{width:100%;margin-bottom:8px}button{cursor:pointer;font-weight:600}
+.main{background:var(--hi);color:#132238;border-color:var(--hi)}
+.row{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
+.coin{width:100%;border-width:0 0 1px;border-radius:0;text-align:left}.coin.on{border-left:4px solid var(--hi)}
+canvas{width:100%;height:180px}.up{color:var(--up)}.down{color:var(--down)}small{color:var(--mute)}
+#total{font-size:2rem;font-weight:700}
+</style>
+</head>
+<body>
+<header><h1>PaperDesk</h1><button id="out" hidden>Log out</button></header>
+<main>
+<section id="auth">
+  <h2>Log in or create an account</h2>
+  <p><small>Practice with $10,000 of pretend money. No real funds.</small></p>
+  <input id="email" type="email" placeholder="Email" autocomplete="email">
+  <input id="pass" type="password" placeholder="Password (8+ characters)" autocomplete="current-password">
+  <button class="main" id="login">Log in</button> <button id="signup">Sign up</button>
+  <p id="msg" role="status"></p><p><small id="mode"></small></p>
+</section>
+<div id="app" hidden>
+  <section><small>Portfolio value</small><div id="total"></div><div id="cash"></div></section>
+  <section><h2>Live market</h2><small id="status">Connecting…</small><div id="market"></div></section>
+  <section><h2 id="name"></h2><canvas id="chart" width="640" height="180"></canvas><small>Last 60 minutes</small>
+    <input id="usd" type="number" min="1" placeholder="Amount in USD">
+    <button class="main" id="buy">Buy</button> <button id="sell">Sell</button>
+    <p id="note" role="status"></p></section>
+  <section><h2>Your holdings</h2><div id="holdings"></div></section>
+  <section><h2>Trade history</h2><div id="history"></div></section>
+</div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// Paste your Supabase values here for real accounts that work on any device
+const SUPABASE_URL = "", SUPABASE_KEY = "";
+const sb = SUPABASE_URL && window.supabase ? supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+const COINS = {BTCUSDT:"Bitcoin",ETHUSDT:"Ethereum",SOLUSDT:"Solana",BNBUSDT:"BNB",XRPUSDT:"XRP",DOGEUSDT:"Dogecoin",PAXGUSDT:"PAX Gold"};
+const $ = id => document.getElementById(id);
+const fmt = n => "$" + n.toLocaleString("en-US",{maximumFractionDigits:n<10?4:2});
+const fresh = () => ({cash:10000,hold:{},log:[]});
+let user=null, acct=fresh(), sel="BTCUSDT", price={}, change={}, candles=[];
+$("mode").textContent = sb ? "" : "Demo mode: your account is saved only in this browser.";
+
+const users = () => JSON.parse(localStorage.getItem("pd_users")||"{}");
+async function hash(p,salt){
+  const k = await crypto.subtle.importKey("raw",new TextEncoder().encode(p),"PBKDF2",false,["deriveBits"]);
+  const b = await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:new TextEncoder().encode(salt),iterations:100000},k,256);
+  return Array.from(new Uint8Array(b)).join(".");
+}
+async function auth(isNew){
+  const email=$("email").value.trim().toLowerCase(), password=$("pass").value;
+  if(!email.includes("@")||password.length<8) return $("msg").textContent="Enter a valid email and at least 8 characters.";
+  try{
+    if(sb){
+      const {data,error} = isNew ? await sb.auth.signUp({email,password}) : await sb.auth.signInWithPassword({email,password});
+      if(error) throw error;
+      if(!data.session) return $("msg").textContent="Check your email to confirm, then log in.";
+      enter(email,data.user.user_metadata.acct);
+    }else{
+      const all=users(), u=all[email];
+      if(isNew){
+        if(u) throw Error("This email already has an account. Log in instead.");
+        const salt=crypto.randomUUID();
+        all[email]={salt,hash:await hash(password,salt),acct:fresh()};
+        localStorage.setItem("pd_users",JSON.stringify(all));
+      }else if(!u || u.hash!==await hash(password,u.salt)) throw Error("Wrong email or password.");
+      localStorage.setItem("pd_session",email);
+      enter(email,all[email].acct);
+    }
+  }catch(e){$("msg").textContent=e.message}
+}
+function enter(email,saved){
+  user=email; acct=saved||fresh();
+  $("auth").hidden=true; $("app").hidden=false; $("out").hidden=false; $("pass").value="";
+  render(); history();
+}
+async function save(){
+  if(sb){const {error}=await sb.auth.updateUser({data:{acct}}); if(error) $("note").textContent="Not saved: "+error.message;}
+  else{const all=users(); all[user].acct=acct; localStorage.setItem("pd_users",JSON.stringify(all));}
+}
+function row(parent,a,b,cls){
+  const d=document.createElement("div"); d.className="row";
+  for(const [t,c] of [[a],[b,cls]]){const s=document.createElement("span"); s.textContent=t; s.className=c||""; d.append(s)}
+  parent.append(d);
+}
+const buttons={};
+for(const s in COINS){
+  const b=document.createElement("button"); b.className="coin row";
+  b.onclick=()=>{sel=s; candles=[]; render(); history()};
+  $("market").append(buttons[s]=b);
+}
+function render(){
+  for(const s in COINS){
+    const c=change[s]||0;
+    buttons[s].textContent=`${COINS[s]}   ${price[s]?fmt(price[s]):"…"}   ${c>=0?"▲":"▼"} ${Math.abs(c).toFixed(2)}%`;
+    buttons[s].className="coin row "+(c>=0?"up":"down")+(s===sel?" on":"");
+  }
+  $("name").textContent=COINS[sel];
+  let total=acct.cash; $("holdings").textContent=""; $("history").textContent="";
+  for(const s in acct.hold){
+    const h=acct.hold[s], value=h.qty*(price[s]||h.cost/h.qty), pl=value-h.cost;
+    total+=value;
+    row($("holdings"),`${COINS[s]} ${h.qty.toFixed(6)}`,`${fmt(value)} (${pl>=0?"+":"-"}${fmt(Math.abs(pl))})`,pl>=0?"up":"down");
+  }
+  if(!Object.keys(acct.hold).length) $("holdings").textContent="Nothing yet. Pick a coin and buy.";
+  acct.log.forEach(t=>row($("history"),t[0],t[1]));
+  $("total").textContent=fmt(total); $("cash").textContent="Cash "+fmt(acct.cash);
+  draw();
+}
+function draw(){
+  const g=$("chart").getContext("2d"); g.clearRect(0,0,640,180);
+  if(candles.length<2) return;
+  const lo=Math.min(...candles), span=Math.max(...candles)-lo||1;
+  g.beginPath();
+  candles.forEach((p,i)=>g.lineTo(i*640/(candles.length-1),170-(p-lo)/span*160));
+  g.strokeStyle="#f2a900"; g.lineWidth=3; g.stroke();
+}
+async function history(){
+  const s=sel;
+  try{
+    const r=await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${s}&interval=1m&limit=60`);
+    const d=await r.json(); if(s===sel){candles=d.map(k=>+k[4]); draw()}
+  }catch{$("note").textContent="Chart could not load. Tap the coin to retry."}
+}
+let last=0;
+function connect(){
+  const ws=new WebSocket("wss://data-stream.binance.vision/stream?streams="+Object.keys(COINS).map(s=>s.toLowerCase()+"@ticker").join("/"));
+  ws.onmessage=e=>{
+    const d=JSON.parse(e.data).data; price[d.s]=+d.c; change[d.s]=+d.P; last=Date.now();
+    $("status").textContent="Live prices from Binance, in USDT";
+    if(d.s===sel&&candles.length) candles[candles.length-1]=+d.c;
+  };
+  ws.onclose=()=>{$("status").textContent="Disconnected. Reconnecting…"; setTimeout(connect,3000)};
+}
+function trade(buy){
+  const usd=+$("usd").value, p=price[sel], h=acct.hold[sel]||{qty:0,cost:0};
+  const say=t=>$("note").textContent=t;
+  if(!p||Date.now()-last>10000) return say("No live price right now. Try again shortly.");
+  if(!(usd>0)) return say("Enter an amount above 0.");
+  let qty=usd/p;
+  if(buy){
+    if(usd>acct.cash) return say("Not enough cash.");
+    acct.cash-=usd; h.qty+=qty; h.cost+=usd;
+  }else{
+    if(qty>h.qty*1.001) return say("You hold only "+fmt(h.qty*p)+" of this coin.");
+    qty=Math.min(qty,h.qty);
+    h.cost-=h.cost*(qty/h.qty); h.qty-=qty; acct.cash+=qty*p;
+  }
+  if(h.qty*p<0.01) delete acct.hold[sel]; else acct.hold[sel]=h;
+  acct.log=[[`${buy?"Bought":"Sold"} ${COINS[sel]}`,`${fmt(qty*p)} at ${fmt(p)}`],...acct.log].slice(0,20);
+  say(buy?"Bought.":"Sold."); render(); save();
+}
+$("login").onclick=()=>auth(false); $("signup").onclick=()=>auth(true);
+$("buy").onclick=()=>trade(true); $("sell").onclick=()=>trade(false);
+$("out").onclick=async()=>{if(sb) await sb.auth.signOut(); localStorage.removeItem("pd_session"); location.reload()};
+connect(); setInterval(()=>user&&render(),1000);
+(async()=>{
+  if(sb){const {data}=await sb.auth.getSession(); if(data.session) enter(data.session.user.email,data.session.user.user_metadata.acct)}
+  else{const e=localStorage.getItem("pd_session"), u=users()[e]; if(u) enter(e,u.acct)}
+})();
+</script>
+</body>
+</html>
